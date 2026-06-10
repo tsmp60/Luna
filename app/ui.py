@@ -2,11 +2,24 @@ import customtkinter as ctk
 from tkinter import filedialog
 import threading
 import uuid
+import datetime
+import time
+import re
+import random
 from app import database as db
 from app import model as ai
+from app import memory
+from app import tools
 
 ctk.set_appearance_mode("light")
 ctk.set_default_color_theme("blue")
+
+_TOOL_RESPONSES = [
+    "on it 👀",
+    "opening that for you~",
+    "done, check your browser Tan ✨",
+    "got it, go check your screen 👆",
+]
 
 class LunaApp(ctk.CTk):
     def __init__(self):
@@ -17,13 +30,45 @@ class LunaApp(ctk.CTk):
 
         db.init_db()
 
+        # Initialize last_active_date if this is first ever launch
+        if db.get_setting("last_active_date") is None:
+            db.set_setting("last_active_date", datetime.date.today().isoformat())
+
         self.current_session_id = None
         self.chat_history = []
         self.is_generating = False
 
         self._build_layout()
         self._load_sessions()
-        self._new_chat()
+
+        # Check if there's already a session from today
+        existing_sessions = db.get_all_sessions()
+        today_str = datetime.date.today().isoformat()
+        todays_session = None
+        for sid, title in existing_sessions:
+            session_date = db.get_session_date(sid)
+            if session_date == today_str:
+                todays_session = (sid, title)
+                break
+
+        if todays_session:
+            self.current_session_id = todays_session[0]
+            self.chat_history = db.load_messages(todays_session[0])
+            self._clear_chat()
+            for msg in self.chat_history:
+                is_luna = msg["role"] == "assistant"
+                name = "Luna" if is_luna else "You"
+                self._add_bubble(name, msg["content"], is_luna=is_luna)
+            if not self.chat_history:
+                self._add_bubble("Luna", "hey Tan 👋 what's up?", is_luna=True)
+        else:
+            day_num = len(existing_sessions) + 1
+            self._next_day_label = f"Day {day_num} ({today_str})"
+            self._new_chat()
+
+        # Run weekly recompression silently on startup
+        memory.run_weekly_recompression()
+        self._start_day_watcher()
 
     def _build_layout(self):
         self.grid_columnconfigure(1, weight=1)
@@ -33,7 +78,7 @@ class LunaApp(ctk.CTk):
         self.sidebar = ctk.CTkFrame(self, width=220, fg_color="#dbeafe", corner_radius=0)
         self.sidebar.grid(row=0, column=0, sticky="nsew")
         self.sidebar.grid_propagate(False)
-        self.sidebar.grid_rowconfigure(2, weight=1)
+        self.sidebar.grid_rowconfigure(3, weight=1)
 
         ctk.CTkLabel(self.sidebar, text="✦ Luna", font=ctk.CTkFont(size=22, weight="bold"),
                      text_color="#1d4ed8").grid(row=0, column=0, pady=(20, 10), padx=16, sticky="w")
@@ -44,19 +89,27 @@ class LunaApp(ctk.CTk):
                                           corner_radius=8)
         self.new_chat_btn.grid(row=1, column=0, padx=12, pady=(0, 8), sticky="ew")
 
+        self.memory_btn = ctk.CTkButton(
+            self.sidebar, text="🧠 Memory",
+            command=self._open_memory,
+            fg_color="#bfdbfe", hover_color="#93c5fd",
+            text_color="#1e3a8a", corner_radius=8
+        )
+        self.memory_btn.grid(row=2, column=0, padx=12, pady=(0, 8), sticky="ew")
+
         self.session_frame = ctk.CTkScrollableFrame(self.sidebar, fg_color="#dbeafe", label_text="")
-        self.session_frame.grid(row=2, column=0, padx=8, pady=4, sticky="nsew")
+        self.session_frame.grid(row=3, column=0, padx=8, pady=4, sticky="nsew")
 
         self.model_label = ctk.CTkLabel(self.sidebar, text="No model loaded",
                                         font=ctk.CTkFont(size=11), text_color="#64748b",
                                         wraplength=180)
-        self.model_label.grid(row=3, column=0, padx=12, pady=(4, 4))
+        self.model_label.grid(row=4, column=0, padx=12, pady=(4, 4))
 
         self.load_model_btn = ctk.CTkButton(self.sidebar, text="⚙ Load Model",
                                              command=self._load_model,
                                              fg_color="#93c5fd", hover_color="#60a5fa",
                                              text_color="#1e3a8a", corner_radius=8)
-        self.load_model_btn.grid(row=4, column=0, padx=12, pady=(0, 16), sticky="ew")
+        self.load_model_btn.grid(row=5, column=0, padx=12, pady=(0, 16), sticky="ew")
 
         # --- Main Chat Area ---
         self.main = ctk.CTkFrame(self, fg_color="#f0f9ff", corner_radius=0)
@@ -87,6 +140,14 @@ class LunaApp(ctk.CTk):
                                       corner_radius=20)
         self.send_btn.grid(row=0, column=1, padx=(0, 16), pady=16)
 
+        self.memory_indicator = ctk.CTkLabel(
+            self.main, text="🔍 checking memory...",
+            font=ctk.CTkFont(size=11), text_color="#93c5fd",
+            fg_color="transparent"
+        )
+        self.memory_indicator.grid(row=2, column=0, sticky="w", padx=20, pady=(0, 4))
+        self.memory_indicator.grid_remove()
+
     def _load_model(self):
         path = filedialog.askopenfilename(
             title="Select a .gguf model file",
@@ -103,12 +164,53 @@ class LunaApp(ctk.CTk):
 
     def _new_chat(self):
         session_id = str(uuid.uuid4())
-        db.create_session(session_id, "New Chat")
+        if getattr(self, '_next_day_label', None):
+            day_label = self._next_day_label
+            self._next_day_label = None
+        else:
+            all_sessions = db.get_all_sessions()
+            day_num = len(all_sessions) + 1
+            today_str = datetime.date.today().isoformat()
+            day_label = f"Day {day_num} ({today_str})"
+        db.create_session(session_id, day_label)
         self.current_session_id = session_id
         self.chat_history = []
         self._clear_chat()
         self._load_sessions()
         self._add_bubble("Luna", "hey Tan 👋 what's up?", is_luna=True)
+
+    def _open_memory(self):
+        from app.memory_window import MemoryWindow
+        if hasattr(self, '_memory_window') and self._memory_window.winfo_exists():
+            self._memory_window.lift()
+            return
+        self._memory_window = MemoryWindow(self, self.current_session_id)
+        self._memory_window.lift()
+
+    def _refresh_memory_window_if_open(self):
+        if hasattr(self, '_memory_window') and self._memory_window.winfo_exists():
+            self._memory_window._load_summaries()
+
+    def _start_day_watcher(self):
+        def watch():
+            while True:
+                time.sleep(60)
+                memory.check_and_rollover_day(
+                    self.current_session_id,
+                    on_new_day_callback=self._on_new_day
+                )
+        threading.Thread(target=watch, daemon=True).start()
+
+    def _on_new_day(self, new_session_id, day_label):
+        self.after(0, lambda: self._switch_to_new_day(new_session_id, day_label))
+
+    def _switch_to_new_day(self, new_session_id, day_label):
+        db.create_session(new_session_id, day_label)
+        self.current_session_id = new_session_id
+        self.chat_history = []
+        self._clear_chat()
+        self._load_sessions()
+        self._add_bubble("Luna", f"hey Tan 👋 new day! it's {day_label}.", is_luna=True)
 
     def _load_sessions(self):
         for widget in self.session_frame.winfo_children():
@@ -170,6 +272,24 @@ class LunaApp(ctk.CTk):
         db.save_message(self.current_session_id, "user", text)
         self.chat_history.append({"role": "user", "content": text})
 
+        # --- Tool detection ---
+        action_taken, description = tools.detect_and_run(text)
+
+        if description == "BLOCKED":
+            luna_reply = "yeah no, I'm not doing that Tan 🙅"
+            self._add_bubble("Luna", luna_reply, is_luna=True)
+            db.save_message(self.current_session_id, "assistant", luna_reply)
+            self.chat_history.append({"role": "assistant", "content": luna_reply})
+            return
+
+        if action_taken:
+            luna_reply = random.choice(_TOOL_RESPONSES)
+            self._add_bubble("Luna", luna_reply, is_luna=True)
+            db.save_message(self.current_session_id, "assistant", luna_reply)
+            self.chat_history.append({"role": "assistant", "content": luna_reply})
+            return
+        # --- End tool detection — fall through to normal AI response ---
+
         if len(self.chat_history) == 1:
             db.update_session_title(self.current_session_id, text[:30])
             self._load_sessions()
@@ -181,15 +301,68 @@ class LunaApp(ctk.CTk):
 
         def stream():
             full = ""
+            extra_system = ""
+
+            # Check if Luna needs to recall memory
+            if memory.should_recall_memory(text):
+                self.after(0, self.memory_indicator.grid)
+                extra_system = memory.inject_memory_context(text)
+                self.after(0, self.memory_indicator.grid_remove)
+
+            # Trim context if needed
+            trimmed_history = memory.build_context_messages(self.chat_history, self.current_session_id)
+
             def on_token(tok):
                 nonlocal full
                 full += tok
                 self.after(0, lambda t=full: typing_bubble.configure(text=t))
                 self.after(0, self._scroll_to_bottom)
 
-            response = ai.generate_response(self.chat_history, on_token=on_token)
-            db.save_message(self.current_session_id, "assistant", response)
-            self.chat_history.append({"role": "assistant", "content": response})
+            response = ai.generate_response(trimmed_history, on_token=on_token, extra_system=extra_system)
+
+            action_summarize_today = re.search(r'\[ACTION:SUMMARIZE_TODAY\]', response)
+            action_summarize_session = re.search(r'\[ACTION:SUMMARIZE_SESSION:(.+?)\]', response)
+            clean_response = re.sub(r'\[ACTION:[^\]]+\]', '', response).strip()
+            if not clean_response:
+                clean_response = ""
+
+            if action_summarize_today:
+                def do_summarize_today():
+                    summary = memory.generate_end_of_day_summary(self.current_session_id)
+                    if summary:
+                        self.after(0, lambda: self._add_bubble(
+                            "Luna",
+                            "✓ saved today's memory~",
+                            is_luna=True
+                        ))
+                    self.after(0, self._refresh_memory_window_if_open)
+                threading.Thread(target=do_summarize_today, daemon=True).start()
+
+            elif action_summarize_session:
+                target_label = action_summarize_session.group(1).strip()
+                def do_summarize_session(label=target_label):
+                    all_sessions = db.get_all_sessions()
+                    match = next((sid for sid, title in all_sessions if title == label), None)
+                    if match:
+                        summary = memory.generate_end_of_day_summary(match)
+                        if summary:
+                            self.after(0, lambda: self._add_bubble(
+                                "Luna",
+                                f"✓ summarized {label}~",
+                                is_luna=True
+                            ))
+                            self.after(0, self._refresh_memory_window_if_open)
+                    else:
+                        self.after(0, lambda: self._add_bubble(
+                            "Luna",
+                            f"hmm, I couldn't find a session called '{label}' Tan 🤔",
+                            is_luna=True
+                        ))
+                threading.Thread(target=do_summarize_session, daemon=True).start()
+
+            self.after(0, lambda: typing_bubble.configure(text=clean_response))
+            db.save_message(self.current_session_id, "assistant", clean_response)
+            self.chat_history.append({"role": "assistant", "content": clean_response})
             self.after(0, lambda: self.send_btn.configure(state="normal"))
             self.is_generating = False
 

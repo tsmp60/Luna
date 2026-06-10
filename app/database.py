@@ -23,6 +23,24 @@ def init_db():
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS day_summaries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL UNIQUE,
+            day_label TEXT NOT NULL,
+            date TEXT NOT NULL,
+            summary TEXT,
+            compression_level INTEGER DEFAULT 0,
+            last_compressed_at DATETIME,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS memory_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+    """)
     conn.commit()
     conn.close()
 
@@ -50,6 +68,30 @@ def get_all_sessions():
     conn.close()
     return rows
 
+def get_all_sessions_with_summaries() -> list:
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("""
+        SELECT s.id, s.title, date(s.created_at),
+               ds.summary, ds.compression_level
+        FROM sessions s
+        LEFT JOIN day_summaries ds ON s.id = ds.session_id
+        ORDER BY s.created_at DESC
+    """)
+    rows = c.fetchall()
+    conn.close()
+    return [
+        {
+            "session_id": r[0],
+            "title": r[1],
+            "date": r[2],
+            "summary": r[3],
+            "compression_level": r[4]
+        }
+        for r in rows
+    ]
+
+
 def create_session(session_id, title="New Chat"):
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
@@ -63,3 +105,199 @@ def update_session_title(session_id, title):
     c.execute("UPDATE sessions SET title=? WHERE id=?", (title, session_id))
     conn.commit()
     conn.close()
+
+
+def get_session_date(session_id):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("SELECT date(created_at) FROM sessions WHERE id=?", (session_id,))
+    row = c.fetchone()
+    conn.close()
+    if row and row[0]:
+        return row[0]
+    return None
+
+
+def get_session_title(session_id):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("SELECT title FROM sessions WHERE id=?", (session_id,))
+    row = c.fetchone()
+    conn.close()
+    return row[0] if row and row[0] else None
+
+
+def save_day_summary(session_id, day_label, date, summary):
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute(
+            """
+            INSERT INTO day_summaries (session_id, day_label, date, summary)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(session_id) DO UPDATE SET
+                day_label=excluded.day_label,
+                date=excluded.date,
+                summary=excluded.summary
+            """,
+            (session_id, day_label, date, summary)
+        )
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"save_day_summary error: {e}")
+
+
+def get_day_summary(session_id):
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute(
+            "SELECT session_id, day_label, date, summary, compression_level FROM day_summaries WHERE session_id=?",
+            (session_id,)
+        )
+        row = c.fetchone()
+        conn.close()
+        if not row:
+            return None
+        return {
+            "session_id": row[0],
+            "day_label": row[1],
+            "date": row[2],
+            "summary": row[3],
+            "compression_level": row[4]
+        }
+    except Exception as e:
+        print(f"get_day_summary error: {e}")
+        return None
+
+
+def get_all_summaries():
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute(
+            "SELECT session_id, day_label, date, summary, compression_level FROM day_summaries ORDER BY date DESC"
+        )
+        rows = c.fetchall()
+        conn.close()
+        return [
+            {
+                "session_id": r[0],
+                "day_label": r[1],
+                "date": r[2],
+                "summary": r[3],
+                "compression_level": r[4]
+            }
+            for r in rows
+        ]
+    except Exception as e:
+        print(f"get_all_summaries error: {e}")
+        return []
+
+
+def update_summary_text(session_id, new_text):
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute("UPDATE day_summaries SET summary=? WHERE session_id=?", (new_text, session_id))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"update_summary_text error: {e}")
+
+
+def update_compression_level(session_id, level):
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute(
+            "UPDATE day_summaries SET compression_level=?, last_compressed_at=CURRENT_TIMESTAMP WHERE session_id=?",
+            (level, session_id)
+        )
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"update_compression_level error: {e}")
+
+
+def get_setting(key, default=None):
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute("SELECT value FROM memory_settings WHERE key=?", (key,))
+        row = c.fetchone()
+        conn.close()
+        if row is None:
+            return default
+        return row[0]
+    except Exception as e:
+        print(f"get_setting error: {e}")
+        return default
+
+
+def set_setting(key, value):
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute("INSERT OR REPLACE INTO memory_settings (key, value) VALUES (?, ?)", (key, value))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"set_setting error: {e}")
+
+
+def search_summaries(query):
+    try:
+        pattern = f"%{query}%"
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute(
+            "SELECT session_id, day_label, date, summary, compression_level FROM day_summaries "
+            "WHERE day_label LIKE ? OR summary LIKE ? "
+            "ORDER BY date DESC",
+            (pattern, pattern)
+        )
+        rows = c.fetchall()
+        conn.close()
+        return [
+            {
+                "session_id": r[0],
+                "day_label": r[1],
+                "date": r[2],
+                "summary": r[3],
+                "compression_level": r[4]
+            }
+            for r in rows
+        ]
+    except Exception as e:
+        print(f"search_summaries error: {e}")
+        return []
+
+
+def get_summaries_older_than_days(days, max_compression_level):
+    try:
+        interval = f"-{int(days)} days"
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute(
+            "SELECT session_id, day_label, date, summary, compression_level FROM day_summaries "
+            "WHERE date(date) <= date('now', ?) AND compression_level <= ? "
+            "ORDER BY date DESC",
+            (interval, int(max_compression_level))
+        )
+        rows = c.fetchall()
+        conn.close()
+        return [
+            {
+                "session_id": r[0],
+                "day_label": r[1],
+                "date": r[2],
+                "summary": r[3],
+                "compression_level": r[4]
+            }
+            for r in rows
+        ]
+    except Exception as e:
+        print(f"get_summaries_older_than_days error: {e}")
+        return []
