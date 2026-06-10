@@ -1,0 +1,6 @@
+# Ignore Pythone compiled bytecode
+__pycache__/
+*.pyc
+
+# Ignore the local database
+data/luna.db
