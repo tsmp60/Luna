@@ -65,26 +65,16 @@ def build_context_messages(chat_history: list, session_id: str) -> list:
     return [compressed_system] + chat_history[cutoff:]
 
 
-_RECALL_TRIGGERS = [
-    "remember", "last time", "yesterday", "before", "you said", "we talked",
-    "you told me", "i told you", "last week", "last month", "few days ago",
-    "earlier", "previously", "back when", "that time", "do you recall",
-    "don't you remember", "forgot", "you forgot", "remind me", "what did we",
-    "what was", "who was", "when did", "day 1", "day 2", "day 3", "day 4",
-    "day 5", "day 6", "day 7", "day 8", "day 9", "day 10"
-]
-
-
 def should_recall_memory(user_message: str) -> bool:
     """
-    Lightweight heuristic check — no model call.
-    Returns True only if the message contains clear past-reference keywords.
-    This replaces the previous AI-based check that ran on every single message.
+    Instant keyword check — no model call.
+    Uses MEMORY_TRIGGER_KEYWORDS from personality.py.
     """
+    from app.personality import MEMORY_TRIGGER_KEYWORDS
     if not user_message:
         return False
     msg_lower = user_message.lower()
-    return any(trigger in msg_lower for trigger in _RECALL_TRIGGERS)
+    return any(keyword in msg_lower for keyword in MEMORY_TRIGGER_KEYWORDS)
 
 
 def search_memory(query: str) -> list:

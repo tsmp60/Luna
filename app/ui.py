@@ -9,17 +9,12 @@ import random
 from app import database as db
 from app import model as ai
 from app import memory
+from app import voice
 from app import tools
 
 ctk.set_appearance_mode("light")
 ctk.set_default_color_theme("blue")
 
-_TOOL_RESPONSES = [
-    "on it 👀",
-    "opening that for you~",
-    "done, check your browser Tan ✨",
-    "got it, go check your screen 👆",
-]
 
 class LunaApp(ctk.CTk):
     def __init__(self):
@@ -29,6 +24,9 @@ class LunaApp(ctk.CTk):
         self.minsize(700, 500)
 
         db.init_db()
+        voice.init()
+        muted_setting = db.get_setting("voice_muted", "false")
+        voice.set_muted(muted_setting == "true")
 
         # Initialize last_active_date if this is first ever launch
         if db.get_setting("last_active_date") is None:
@@ -69,6 +67,9 @@ class LunaApp(ctk.CTk):
         # Run weekly recompression silently on startup
         memory.run_weekly_recompression()
         self._start_day_watcher()
+        self.mute_btn.configure(
+            text="🔇 Voice Off" if voice.is_muted() else "🔊 Voice On"
+        )
 
     def _build_layout(self):
         self.grid_columnconfigure(1, weight=1)
@@ -78,7 +79,7 @@ class LunaApp(ctk.CTk):
         self.sidebar = ctk.CTkFrame(self, width=220, fg_color="#dbeafe", corner_radius=0)
         self.sidebar.grid(row=0, column=0, sticky="nsew")
         self.sidebar.grid_propagate(False)
-        self.sidebar.grid_rowconfigure(3, weight=1)
+        self.sidebar.grid_rowconfigure(4, weight=1)
 
         ctk.CTkLabel(self.sidebar, text="✦ Luna", font=ctk.CTkFont(size=22, weight="bold"),
                      text_color="#1d4ed8").grid(row=0, column=0, pady=(20, 10), padx=16, sticky="w")
@@ -97,19 +98,30 @@ class LunaApp(ctk.CTk):
         )
         self.memory_btn.grid(row=2, column=0, padx=12, pady=(0, 8), sticky="ew")
 
+        self.mute_btn = ctk.CTkButton(
+            self.sidebar,
+            text="🔊 Voice On",
+            command=self._toggle_mute,
+            fg_color="#bfdbfe",
+            hover_color="#93c5fd",
+            text_color="#1e3a8a",
+            corner_radius=8
+        )
+        self.mute_btn.grid(row=3, column=0, padx=12, pady=(0, 8), sticky="ew")
+
         self.session_frame = ctk.CTkScrollableFrame(self.sidebar, fg_color="#dbeafe", label_text="")
-        self.session_frame.grid(row=3, column=0, padx=8, pady=4, sticky="nsew")
+        self.session_frame.grid(row=4, column=0, padx=8, pady=4, sticky="nsew")
 
         self.model_label = ctk.CTkLabel(self.sidebar, text="No model loaded",
                                         font=ctk.CTkFont(size=11), text_color="#64748b",
                                         wraplength=180)
-        self.model_label.grid(row=4, column=0, padx=12, pady=(4, 4))
+        self.model_label.grid(row=5, column=0, padx=12, pady=(4, 4))
 
         self.load_model_btn = ctk.CTkButton(self.sidebar, text="⚙ Load Model",
                                              command=self._load_model,
                                              fg_color="#93c5fd", hover_color="#60a5fa",
                                              text_color="#1e3a8a", corner_radius=8)
-        self.load_model_btn.grid(row=5, column=0, padx=12, pady=(0, 16), sticky="ew")
+        self.load_model_btn.grid(row=6, column=0, padx=12, pady=(0, 16), sticky="ew")
 
         # --- Main Chat Area ---
         self.main = ctk.CTkFrame(self, fg_color="#f0f9ff", corner_radius=0)
@@ -187,6 +199,15 @@ class LunaApp(ctk.CTk):
         self._memory_window = MemoryWindow(self, self.current_session_id)
         self._memory_window.lift()
 
+    def _toggle_mute(self):
+        new_muted = not voice.is_muted()
+        voice.set_muted(new_muted)
+        db.set_setting("voice_muted", "true" if new_muted else "false")
+        if new_muted:
+            self.mute_btn.configure(text="🔇 Voice Off")
+        else:
+            self.mute_btn.configure(text="🔊 Voice On")
+
     def _refresh_memory_window_if_open(self):
         if hasattr(self, '_memory_window') and self._memory_window.winfo_exists():
             self._memory_window._load_summaries()
@@ -257,6 +278,32 @@ class LunaApp(ctk.CTk):
     def _scroll_to_bottom(self):
         self.after(100, lambda: self.chat_scroll._parent_canvas.yview_moveto(1.0))
 
+    def _build_system_chunks(self, user_message: str) -> str:
+        """
+        Detects intent from user_message using instant keyword checks.
+        Returns only the addendum chunks that are needed for this message.
+        Result is passed as extra_system to generate_response().
+        """
+        from app.personality import (
+            TOOL_TRIGGER_KEYWORDS,
+            MEMORY_TRIGGER_KEYWORDS,
+            TOOLS_AWARENESS_ADDENDUM,
+            MEMORY_AWARENESS_ADDENDUM
+        )
+
+        msg_lower = user_message.lower()
+        chunks = []
+
+        needs_tools = any(kw in msg_lower for kw in TOOL_TRIGGER_KEYWORDS)
+        needs_memory = any(kw in msg_lower for kw in MEMORY_TRIGGER_KEYWORDS)
+
+        if needs_tools:
+            chunks.append(TOOLS_AWARENESS_ADDENDUM)
+        if needs_memory:
+            chunks.append(MEMORY_AWARENESS_ADDENDUM)
+
+        return "\n\n".join(chunks)
+
     def _send_message(self):
         if self.is_generating:
             return
@@ -272,24 +319,6 @@ class LunaApp(ctk.CTk):
         db.save_message(self.current_session_id, "user", text)
         self.chat_history.append({"role": "user", "content": text})
 
-        # --- Tool detection ---
-        action_taken, description = tools.detect_and_run(text)
-
-        if description == "BLOCKED":
-            luna_reply = "yeah no, I'm not doing that Tan 🙅"
-            self._add_bubble("Luna", luna_reply, is_luna=True)
-            db.save_message(self.current_session_id, "assistant", luna_reply)
-            self.chat_history.append({"role": "assistant", "content": luna_reply})
-            return
-
-        if action_taken:
-            luna_reply = random.choice(_TOOL_RESPONSES)
-            self._add_bubble("Luna", luna_reply, is_luna=True)
-            db.save_message(self.current_session_id, "assistant", luna_reply)
-            self.chat_history.append({"role": "assistant", "content": luna_reply})
-            return
-        # --- End tool detection — fall through to normal AI response ---
-
         if len(self.chat_history) == 1:
             db.update_session_title(self.current_session_id, text[:30])
             self._load_sessions()
@@ -301,12 +330,17 @@ class LunaApp(ctk.CTk):
 
         def stream():
             full = ""
-            extra_system = ""
 
-            # Check if Luna needs to recall memory
-            if memory.should_recall_memory(text):
+            # Build system chunks based on intent — instant keyword check, no model call
+            extra_system = self._build_system_chunks(text)
+
+            # If memory chunk is active AND message has past-reference keywords,
+            # also inject relevant memory context from the database
+            if extra_system and memory.should_recall_memory(text):
                 self.after(0, self.memory_indicator.grid)
-                extra_system = memory.inject_memory_context(text)
+                memory_context = memory.inject_memory_context(text)
+                if memory_context:
+                    extra_system += "\n\n" + memory_context
                 self.after(0, self.memory_indicator.grid_remove)
 
             # Trim context if needed
@@ -315,16 +349,26 @@ class LunaApp(ctk.CTk):
             def on_token(tok):
                 nonlocal full
                 full += tok
-                self.after(0, lambda t=full: typing_bubble.configure(text=t))
+                self.after(0, lambda t=full: typing_bubble.configure(text=t) if typing_bubble.winfo_exists() else None)
                 self.after(0, self._scroll_to_bottom)
 
             response = ai.generate_response(trimmed_history, on_token=on_token, extra_system=extra_system)
 
-            action_summarize_today = re.search(r'\[ACTION:SUMMARIZE_TODAY\]', response)
-            action_summarize_session = re.search(r'\[ACTION:SUMMARIZE_SESSION:(.+?)\]', response)
-            clean_response = re.sub(r'\[ACTION:[^\]]+\]', '', response).strip()
+            # Strip all tags from response before displaying/saving/speaking
+            clean_response = re.sub(r'\[ACTION:[^\]]+\]', '', response)
+            clean_response = re.sub(r'\[TOOL:[^\]]+\]', '', clean_response).strip()
             if not clean_response:
                 clean_response = ""
+
+            # Execute tool tag if present
+            tool_match = re.search(r'\[TOOL:([^\]]+)\]', response)
+            if tool_match:
+                tool_payload = tool_match.group(1).strip()
+                tools.run_from_label(tool_payload)
+
+            # Execute memory action tags if present
+            action_summarize_today = re.search(r'\[ACTION:SUMMARIZE_TODAY\]', response)
+            action_summarize_session = re.search(r'\[ACTION:SUMMARIZE_SESSION:(.+?)\]', response)
 
             if action_summarize_today:
                 def do_summarize_today():
@@ -335,7 +379,7 @@ class LunaApp(ctk.CTk):
                             "✓ saved today's memory~",
                             is_luna=True
                         ))
-                    self.after(0, self._refresh_memory_window_if_open)
+                        self.after(0, self._refresh_memory_window_if_open)
                 threading.Thread(target=do_summarize_today, daemon=True).start()
 
             elif action_summarize_session:
@@ -360,7 +404,8 @@ class LunaApp(ctk.CTk):
                         ))
                 threading.Thread(target=do_summarize_session, daemon=True).start()
 
-            self.after(0, lambda: typing_bubble.configure(text=clean_response))
+            self.after(0, lambda: typing_bubble.configure(text=clean_response) if typing_bubble.winfo_exists() else None)
+            voice.speak(clean_response)
             db.save_message(self.current_session_id, "assistant", clean_response)
             self.chat_history.append({"role": "assistant", "content": clean_response})
             self.after(0, lambda: self.send_btn.configure(state="normal"))

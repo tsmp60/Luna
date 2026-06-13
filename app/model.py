@@ -1,6 +1,6 @@
 from llama_cpp import Llama
 import threading
-from app.personality import LUNA_SYSTEM_PROMPT, MEMORY_AWARENESS_ADDENDUM
+from app.personality import LUNA_SYSTEM_PROMPT
 
 # Prevent concurrent access to the same Llama instance (not thread-safe)
 _generation_lock = threading.Lock()
@@ -45,7 +45,7 @@ def generate_response(history, on_token=None, extra_system: str = ""):
     if llm is None:
         return "No model loaded."
 
-    system_content = LUNA_SYSTEM_PROMPT + "\n\n" + MEMORY_AWARENESS_ADDENDUM
+    system_content = LUNA_SYSTEM_PROMPT
     if extra_system:
         system_content += "\n\n" + extra_system
 

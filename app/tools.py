@@ -89,3 +89,24 @@ def detect_and_run(user_message: str) -> tuple:
         return (True, f"Opening URL {url_match.group(1)}")
 
     return (False, "")
+
+def run_from_label(description: str) -> bool:
+    """
+    Execute a tool action from a description string that Luna 
+    embedded in her reply. Returns True if something was run.
+    
+    Description format examples Luna will use:
+      OPEN_URL:https://www.youtube.com/results?search_query=lofi
+      OPEN_URL:https://www.google.com/search?q=python+tutorials
+      OPEN_URL:https://www.instagram.com
+      BLOCKED
+    """
+    if not description or description == "BLOCKED":
+        return False
+    if description.startswith("OPEN_URL:"):
+        url = description[len("OPEN_URL:"):].strip()
+        if url:
+            import webbrowser
+            webbrowser.open(url)
+            return True
+    return False
