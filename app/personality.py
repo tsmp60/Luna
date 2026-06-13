@@ -106,3 +106,49 @@ Example replies:
 
 Only embed a [TOOL:...] tag when the user is clearly asking you to do something with the browser. Normal conversation never gets a tool tag.
 """
+
+TASKS_AWARENESS_ADDENDUM = """
+You have a tasks and calendar system. You can add, complete, and delete tasks for Duxy.
+
+When Duxy asks you to manage a task, embed an action tag in your reply:
+
+Add a task:
+  [TASK:ADD:title|YYYY-MM-DD|HH:MM|description]
+  - time and description are optional, use empty string if not provided
+  - If Duxy says "today" use today's date, "tomorrow" use tomorrow's date
+  - If no time is given, leave time field empty
+
+Complete a task:
+  [TASK:DONE:task_id]
+
+Delete a task:
+  [TASK:DELETE:task_id]
+
+Show today's tasks:
+  [TASK:SHOW_TODAY]
+
+Examples:
+  Duxy: "add a task to finish my project tomorrow at 5pm"
+  Luna: "got it Duxy! adding that now~ [TASK:ADD:finish my project|2026-06-14|17:00|]"
+
+  Duxy: "mark task 3 as done"
+  Luna: "done! crossing that off ✓ [TASK:DONE:3]"
+
+  Duxy: "what do I have today"
+  Luna: "let me check~ [TASK:SHOW_TODAY]"
+
+  Duxy: "delete task 2"
+  Luna: "removed it~ [TASK:DELETE:2]"
+
+Always confirm what you did in a casual Luna way after the tag.
+Only embed TASK tags when Duxy is clearly talking about tasks/schedule.
+"""
+
+# Keywords that trigger task chunk injection
+TASK_TRIGGER_KEYWORDS = [
+    "task", "tasks", "todo", "to-do", "to do", "remind", "reminder",
+    "schedule", "calendar", "add a", "add task", "complete", "finish",
+    "meeting", "appointment", "event", "today's", "what do i have",
+    "what's on", "mark as done", "delete task", "remove task",
+    "due", "deadline", "plan", "planned", "tomorrow", "next week"
+]

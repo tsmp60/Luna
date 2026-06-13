@@ -41,6 +41,18 @@ def init_db():
             value TEXT NOT NULL
         )
     """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            description TEXT,
+            date TEXT NOT NULL,          -- ISO format "YYYY-MM-DD"
+            time TEXT,                   -- "HH:MM" 24hr format, NULL if no specific time
+            completed INTEGER DEFAULT 0, -- 0 = pending, 1 = done
+            reminded INTEGER DEFAULT 0,  -- 0 = not yet reminded, 1 = reminder sent
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
     conn.commit()
     conn.close()
 
@@ -300,4 +312,216 @@ def get_summaries_older_than_days(days, max_compression_level):
         ]
     except Exception as e:
         print(f"get_summaries_older_than_days error: {e}")
+        return []
+
+
+# ====== TASKS FUNCTIONS ======
+
+def add_task(title, date, time=None, description=None) -> int:
+    """INSERT into tasks, return the new row id"""
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    try:
+        c.execute(
+            "INSERT INTO tasks (title, date, time, description) VALUES (?, ?, ?, ?)",
+            (title, date, time, description)
+        )
+        conn.commit()
+        return c.lastrowid
+    except Exception as e:
+        print(f"add_task error: {e}")
+        return -1
+    finally:
+        conn.close()
+
+
+def get_tasks_for_date(date_str) -> list:
+    """SELECT all tasks WHERE date=date_str ORDER BY time ASC NULLS LAST"""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute(
+            "SELECT id, title, description, date, time, completed, reminded FROM tasks "
+            "WHERE date=? ORDER BY time ASC, id ASC",
+            (date_str,)
+        )
+        rows = c.fetchall()
+        conn.close()
+        return [
+            {
+                "id": r[0],
+                "title": r[1],
+                "description": r[2],
+                "date": r[3],
+                "time": r[4],
+                "completed": r[5],
+                "reminded": r[6]
+            }
+            for r in rows
+        ]
+    except Exception as e:
+        print(f"get_tasks_for_date error: {e}")
+        return []
+
+
+def get_upcoming_tasks(days_ahead=7) -> list:
+    """SELECT tasks WHERE date BETWEEN today and today+days_ahead AND completed=0, ORDER BY date ASC, time ASC"""
+    try:
+        import datetime
+        today = datetime.date.today().isoformat()
+        future = (datetime.date.today() + datetime.timedelta(days=days_ahead)).isoformat()
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute(
+            "SELECT id, title, description, date, time, completed, reminded FROM tasks "
+            "WHERE date BETWEEN ? AND ? AND completed=0 "
+            "ORDER BY date ASC, time ASC",
+            (today, future)
+        )
+        rows = c.fetchall()
+        conn.close()
+        return [
+            {
+                "id": r[0],
+                "title": r[1],
+                "description": r[2],
+                "date": r[3],
+                "time": r[4],
+                "completed": r[5],
+                "reminded": r[6]
+            }
+            for r in rows
+        ]
+    except Exception as e:
+        print(f"get_upcoming_tasks error: {e}")
+        return []
+
+
+def complete_task(task_id):
+    """UPDATE tasks SET completed=1 WHERE id=?"""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute("UPDATE tasks SET completed=1 WHERE id=?", (task_id,))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"complete_task error: {e}")
+
+
+def delete_task(task_id):
+    """DELETE FROM tasks WHERE id=?"""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"delete_task error: {e}")
+
+
+def update_task(task_id, title=None, date=None, time=None, description=None):
+    """UPDATE only the fields that are not None"""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        updates = []
+        params = []
+        if title is not None:
+            updates.append("title=?")
+            params.append(title)
+        if date is not None:
+            updates.append("date=?")
+            params.append(date)
+        if time is not None:
+            updates.append("time=?")
+            params.append(time)
+        if description is not None:
+            updates.append("description=?")
+            params.append(description)
+        if updates:
+            params.append(task_id)
+            query = "UPDATE tasks SET " + ", ".join(updates) + " WHERE id=?"
+            c.execute(query, params)
+            conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"update_task error: {e}")
+
+
+def get_pending_reminders() -> list:
+    """SELECT tasks WHERE completed=0 AND reminded=0 AND date=today AND time IS NOT NULL AND time <= current time"""
+    try:
+        import datetime
+        today = datetime.date.today().isoformat()
+        now = datetime.datetime.now().time()
+        now_str = now.strftime("%H:%M")
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute(
+            "SELECT id, title, description, date, time, completed, reminded FROM tasks "
+            "WHERE completed=0 AND reminded=0 AND date=? AND time IS NOT NULL AND time <= ? "
+            "ORDER BY time ASC",
+            (today, now_str)
+        )
+        rows = c.fetchall()
+        conn.close()
+        return [
+            {
+                "id": r[0],
+                "title": r[1],
+                "description": r[2],
+                "date": r[3],
+                "time": r[4],
+                "completed": r[5],
+                "reminded": r[6]
+            }
+            for r in rows
+        ]
+    except Exception as e:
+        print(f"get_pending_reminders error: {e}")
+        return []
+
+
+def mark_reminded(task_id):
+    """UPDATE tasks SET reminded=1 WHERE id=?"""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute("UPDATE tasks SET reminded=1 WHERE id=?", (task_id,))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"mark_reminded error: {e}")
+
+
+def get_all_tasks_in_month(year, month) -> list:
+    """SELECT tasks WHERE date LIKE "YYYY-MM-%" Return list of dicts"""
+    try:
+        month_str = f"{year}-{month:02d}-%"
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute(
+            "SELECT id, title, description, date, time, completed, reminded FROM tasks "
+            "WHERE date LIKE ? "
+            "ORDER BY date ASC, time ASC",
+            (month_str,)
+        )
+        rows = c.fetchall()
+        conn.close()
+        return [
+            {
+                "id": r[0],
+                "title": r[1],
+                "description": r[2],
+                "date": r[3],
+                "time": r[4],
+                "completed": r[5],
+                "reminded": r[6]
+            }
+            for r in rows
+        ]
+    except Exception as e:
+        print(f"get_all_tasks_in_month error: {e}")
         return []

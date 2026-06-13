@@ -10,14 +10,19 @@ model_path = None
 
 def load_model(path):
     global llm, model_path
-    model_path = path
-    llm = Llama(
-        model_path=path,
-        n_ctx=4096,
-        n_threads=4,
-        verbose=False
-    )
-    return True
+    try:
+        model_path = path
+        llm = Llama(
+            model_path=path,
+            n_ctx=4096,
+            n_threads=4,
+            verbose=False
+        )
+        return True
+    except Exception as e:
+        print(f"load_model error: {e}")
+        llm = None
+        return False
 
 def is_model_loaded():
     return llm is not None

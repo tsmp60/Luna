@@ -11,6 +11,7 @@ from app import model as ai
 from app import memory
 from app import voice
 from app import tools
+from app.tasks_window import TasksWindow
 
 ctk.set_appearance_mode("light")
 ctk.set_default_color_theme("blue")
@@ -38,6 +39,9 @@ class LunaApp(ctk.CTk):
 
         self._build_layout()
         self._load_sessions()
+
+        # Auto-load last used model if path is saved and file still exists
+        self._try_autoload_model()
 
         # Check if there's already a session from today
         existing_sessions = db.get_all_sessions()
@@ -67,6 +71,9 @@ class LunaApp(ctk.CTk):
         # Run weekly recompression silently on startup
         memory.run_weekly_recompression()
         self._start_day_watcher()
+        self.after(3000, self._startup_task_check)
+        self._start_task_watcher()
+        self.after(1000, self._warmup_luna)
         self.mute_btn.configure(
             text="🔇 Voice Off" if voice.is_muted() else "🔊 Voice On"
         )
@@ -98,6 +105,14 @@ class LunaApp(ctk.CTk):
         )
         self.memory_btn.grid(row=2, column=0, padx=12, pady=(0, 8), sticky="ew")
 
+        self.tasks_btn = ctk.CTkButton(
+            self.sidebar, text="📋 Tasks",
+            command=self._open_tasks,
+            fg_color="#bfdbfe", hover_color="#93c5fd",
+            text_color="#1e3a8a", corner_radius=8
+        )
+        self.tasks_btn.grid(row=3, column=0, padx=12, pady=(0, 8), sticky="ew")
+
         self.mute_btn = ctk.CTkButton(
             self.sidebar,
             text="🔊 Voice On",
@@ -107,21 +122,23 @@ class LunaApp(ctk.CTk):
             text_color="#1e3a8a",
             corner_radius=8
         )
-        self.mute_btn.grid(row=3, column=0, padx=12, pady=(0, 8), sticky="ew")
+        self.mute_btn.grid(row=4, column=0, padx=12, pady=(0, 8), sticky="ew")
 
         self.session_frame = ctk.CTkScrollableFrame(self.sidebar, fg_color="#dbeafe", label_text="")
-        self.session_frame.grid(row=4, column=0, padx=8, pady=4, sticky="nsew")
+        self.session_frame.grid(row=5, column=0, padx=8, pady=4, sticky="nsew")
 
         self.model_label = ctk.CTkLabel(self.sidebar, text="No model loaded",
                                         font=ctk.CTkFont(size=11), text_color="#64748b",
                                         wraplength=180)
-        self.model_label.grid(row=5, column=0, padx=12, pady=(4, 4))
+        self.model_label.grid(row=6, column=0, padx=12, pady=(4, 4))
 
         self.load_model_btn = ctk.CTkButton(self.sidebar, text="⚙ Load Model",
                                              command=self._load_model,
                                              fg_color="#93c5fd", hover_color="#60a5fa",
                                              text_color="#1e3a8a", corner_radius=8)
-        self.load_model_btn.grid(row=6, column=0, padx=12, pady=(0, 16), sticky="ew")
+        self.load_model_btn.grid(row=7, column=0, padx=12, pady=(0, 16), sticky="ew")
+
+        self.sidebar.grid_rowconfigure(5, weight=1)
 
         # --- Main Chat Area ---
         self.main = ctk.CTkFrame(self, fg_color="#f0f9ff", corner_radius=0)
@@ -169,10 +186,79 @@ class LunaApp(ctk.CTk):
             self.model_label.configure(text="Loading model...")
             self.update()
             def do_load():
-                ai.load_model(path)
-                name = path.split("/")[-1].split("\\")[-1]
-                self.model_label.configure(text=f"✓ {name}")
+                success = ai.load_model(path)
+                if success:
+                    # Save path so it auto-loads next time
+                    db.set_setting("last_model_path", path)
+                    name = path.split("/")[-1].split("\\")[-1]
+                    self.model_label.configure(text=f"✓ {name}")
+                else:
+                    self.model_label.configure(text="Failed to load model")
             threading.Thread(target=do_load, daemon=True).start()
+
+    def _try_autoload_model(self):
+        """
+        Check if a model path was saved from last session.
+        If the file still exists, load it automatically in the background.
+        """
+        import os
+        saved_path = db.get_setting("last_model_path", None)
+        if not saved_path:
+            return  # Never loaded a model before
+        if not os.path.exists(saved_path):
+            # File moved or deleted — clear the saved path
+            db.set_setting("last_model_path", "")
+            self.model_label.configure(text="Model not found — please reload")
+            return
+        
+        # File exists — auto-load it
+        name = saved_path.split("/")[-1].split("\\")[-1]
+        self.model_label.configure(text=f"Loading {name}...")
+        
+        def do_autoload():
+            success = ai.load_model(saved_path)
+            if success:
+                self.model_label.configure(text=f"✓ {name}")
+            else:
+                self.model_label.configure(text="Auto-load failed — reload manually")
+        
+        threading.Thread(target=do_autoload, daemon=True).start()
+
+    def _warmup_luna(self):
+        """
+        Sends a silent internal prompt to Luna on startup to warm up
+        the model so the first real user message feels instant.
+        Luna's greeting response is shown in chat normally.
+        """
+        if not ai.is_model_loaded():
+            # Model not ready yet — try again in 2 seconds
+            self.after(2000, self._warmup_luna)
+            return
+
+        warmup_history = [
+            {"role": "user", "content": "System online. Send a brief greeting to the user."}
+        ]
+
+        def run_warmup():
+            greeting_bubble = self._add_bubble("Luna", "...", is_luna=True)
+            full = ""
+
+            def on_token(tok):
+                nonlocal full
+                full += tok
+                self.after(0, lambda t=full: greeting_bubble.configure(text=t)
+                           if greeting_bubble.winfo_exists() else None)
+                self.after(0, self._scroll_to_bottom)
+
+            response = ai.generate_response(warmup_history, on_token=on_token)
+            clean = response.strip()
+            self.after(0, lambda: greeting_bubble.configure(text=clean)
+                       if greeting_bubble.winfo_exists() else None)
+            db.save_message(self.current_session_id, "assistant", clean)
+            self.chat_history.append({"role": "assistant", "content": clean})
+            voice.speak(clean)
+
+        threading.Thread(target=run_warmup, daemon=True).start()
 
     def _new_chat(self):
         session_id = str(uuid.uuid4())
@@ -199,6 +285,13 @@ class LunaApp(ctk.CTk):
         self._memory_window = MemoryWindow(self, self.current_session_id)
         self._memory_window.lift()
 
+    def _open_tasks(self):
+        if hasattr(self, '_tasks_window') and self._tasks_window.winfo_exists():
+            self._tasks_window.lift()
+            return
+        self._tasks_window = TasksWindow(self)
+        self._tasks_window.lift()
+
     def _toggle_mute(self):
         new_muted = not voice.is_muted()
         voice.set_muted(new_muted)
@@ -211,6 +304,10 @@ class LunaApp(ctk.CTk):
     def _refresh_memory_window_if_open(self):
         if hasattr(self, '_memory_window') and self._memory_window.winfo_exists():
             self._memory_window._load_summaries()
+
+    def _refresh_tasks_window_if_open(self):
+        if hasattr(self, '_tasks_window') and self._tasks_window.winfo_exists():
+            self._tasks_window.refresh()
 
     def _start_day_watcher(self):
         def watch():
@@ -232,6 +329,43 @@ class LunaApp(ctk.CTk):
         self._clear_chat()
         self._load_sessions()
         self._add_bubble("Luna", f"hey Tan 👋 new day! it's {day_label}.", is_luna=True)
+
+    def _startup_task_check(self):
+        """On app open, Luna mentions today's pending tasks."""
+        today_str = datetime.date.today().isoformat()
+        tasks = db.get_tasks_for_date(today_str)
+        pending = [t for t in tasks if not t['completed']]
+        if not pending:
+            return  # Nothing to mention, stay quiet
+        if len(pending) == 1:
+            t = pending[0]
+            time_part = f" at {t['time']}" if t['time'] else ""
+            msg = f"hey Duxy! just a heads up — you've got '{t['title']}'{time_part} on your list today 📋"
+        else:
+            task_lines = []
+            for t in pending:
+                time_part = f" at {t['time']}" if t['time'] else ""
+                task_lines.append(f"• {t['title']}{time_part}")
+            tasks_text = "\n".join(task_lines)
+            msg = f"hey Duxy! you've got {len(pending)} things on your list today 📋\n{tasks_text}"
+        self._add_bubble("Luna", msg, is_luna=True)
+        voice.speak(msg)
+
+    def _start_task_watcher(self):
+        """Check every minute for tasks whose reminder time has arrived."""
+        def watch():
+            while True:
+                time.sleep(60)
+                try:
+                    pending = db.get_pending_reminders()
+                    for task in pending:
+                        db.mark_reminded(task['id'])
+                        msg = f"hey Duxy! reminder — '{task['title']}' is scheduled for {task['time']} today 🔔"
+                        self.after(0, lambda m=msg: self._add_bubble("Luna", m, is_luna=True))
+                        self.after(0, lambda m=msg: voice.speak(m))
+                except Exception as e:
+                    print(f"Task watcher error: {e}")
+        threading.Thread(target=watch, daemon=True).start()
 
     def _load_sessions(self):
         for widget in self.session_frame.winfo_children():
@@ -287,8 +421,10 @@ class LunaApp(ctk.CTk):
         from app.personality import (
             TOOL_TRIGGER_KEYWORDS,
             MEMORY_TRIGGER_KEYWORDS,
+            TASK_TRIGGER_KEYWORDS,
             TOOLS_AWARENESS_ADDENDUM,
-            MEMORY_AWARENESS_ADDENDUM
+            MEMORY_AWARENESS_ADDENDUM,
+            TASKS_AWARENESS_ADDENDUM
         )
 
         msg_lower = user_message.lower()
@@ -296,11 +432,23 @@ class LunaApp(ctk.CTk):
 
         needs_tools = any(kw in msg_lower for kw in TOOL_TRIGGER_KEYWORDS)
         needs_memory = any(kw in msg_lower for kw in MEMORY_TRIGGER_KEYWORDS)
+        needs_tasks = any(kw in msg_lower for kw in TASK_TRIGGER_KEYWORDS)
 
         if needs_tools:
             chunks.append(TOOLS_AWARENESS_ADDENDUM)
         if needs_memory:
             chunks.append(MEMORY_AWARENESS_ADDENDUM)
+        if needs_tasks:
+            today = datetime.date.today()
+            tomorrow = today + datetime.timedelta(days=1)
+            # Inject real dates so Luna never writes "today" literally in the tag
+            date_context = (
+                f"\nCurrent date: {today.strftime('%A, %Y-%m-%d')}"
+                f"\nTomorrow's date: {tomorrow.strftime('%A, %Y-%m-%d')}"
+                f"\nALWAYS use YYYY-MM-DD format in TASK tags. Never write 'today' or "
+                f"'tomorrow' inside a tag — always the real date."
+            )
+            chunks.append(TASKS_AWARENESS_ADDENDUM + date_context)
 
         return "\n\n".join(chunks)
 
@@ -356,7 +504,8 @@ class LunaApp(ctk.CTk):
 
             # Strip all tags from response before displaying/saving/speaking
             clean_response = re.sub(r'\[ACTION:[^\]]+\]', '', response)
-            clean_response = re.sub(r'\[TOOL:[^\]]+\]', '', clean_response).strip()
+            clean_response = re.sub(r'\[TOOL:[^\]]+\]', '', clean_response)
+            clean_response = re.sub(r'\[TASK:[^\]]+\]', '', clean_response).strip()
             if not clean_response:
                 clean_response = ""
 
@@ -403,6 +552,55 @@ class LunaApp(ctk.CTk):
                             is_luna=True
                         ))
                 threading.Thread(target=do_summarize_session, daemon=True).start()
+
+            # Detect and execute task action tags
+            import re as _re2
+            task_add = _re2.search(r'\[TASK:ADD:([^\]]+)\]', response)
+            task_done = _re2.search(r'\[TASK:DONE:(\d+)\]', response)
+            task_delete = _re2.search(r'\[TASK:DELETE:(\d+)\]', response)
+            task_show = _re2.search(r'\[TASK:SHOW_TODAY\]', response)
+
+            if task_add:
+                raw_tag = task_add.group(1)
+                print(f"[TASK:ADD detected] raw='{raw_tag}'")  # debug
+                parts = raw_tag.split("|")
+                title = parts[0].strip() if len(parts) > 0 else ""
+                date = parts[1].strip() if len(parts) > 1 else ""
+                time_val = parts[2].strip() if len(parts) > 2 and parts[2].strip() else None
+                desc = parts[3].strip() if len(parts) > 3 and parts[3].strip() else None
+                print(f"[TASK:ADD parsed] title='{title}' date='{date}' time='{time_val}'")  # debug
+                if title and date:
+                    new_id = db.add_task(title, date, time_val, desc)
+                    print(f"[TASK:ADD saved] id={new_id}")  # debug
+                    self.after(0, self._refresh_tasks_window_if_open)
+                else:
+                    print(f"[TASK:ADD failed] title or date was empty")  # debug
+
+            elif task_done:
+                db.complete_task(int(task_done.group(1)))
+                self.after(0, self._refresh_tasks_window_if_open)
+
+            elif task_delete:
+                db.delete_task(int(task_delete.group(1)))
+                self.after(0, self._refresh_tasks_window_if_open)
+
+            elif task_show:
+                today_str = datetime.date.today().isoformat()
+                tasks = db.get_tasks_for_date(today_str)
+                if tasks:
+                    task_lines = []
+                    for t in tasks:
+                        time_part = f"{t['time']} - " if t['time'] else ""
+                        status = "✓" if t['completed'] else "○"
+                        task_lines.append(f"{status} {time_part}{t['title']}")
+                    task_summary = "\n".join(task_lines)
+                    self.after(0, lambda s=task_summary: self._add_bubble(
+                        "Luna", f"here's what you've got today Duxy:\n{s}", is_luna=True
+                    ))
+                else:
+                    self.after(0, lambda: self._add_bubble(
+                        "Luna", "nothing on your list today Duxy~ enjoy the free time 😌", is_luna=True
+                    ))
 
             self.after(0, lambda: typing_bubble.configure(text=clean_response) if typing_bubble.winfo_exists() else None)
             voice.speak(clean_response)
